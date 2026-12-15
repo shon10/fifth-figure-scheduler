@@ -1,0 +1,6 @@
+.ci/
+_site/
+_site_empty/
+__pycache__/
+*.pyc
+.DS_Store

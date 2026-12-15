@@ -1,0 +1,158 @@
+# The Fifth Figure: Instagram posting clock.
+#
+# cron-job.org starts this at 06:05 IST every day, like the Brain Traps clock:
+#   POST https://api.github.com/repos/shon10/fifth-figure-scheduler/actions/workflows/clock.yml/dispatches
+#   body {"ref":"main"}, token with Actions: read & write on this repo.
+# The GitHub crons below are only a backup: GitHub fires them late, often by hours.
+#
+# If a night is due within 40 min (or is up to 20 h overdue), the post job decrypts its video, puts it on this
+# repo's GitHub Pages under a random name, lets Instagram fetch it into an unpublished Reel (AI label on),
+# takes the video down again, then publishes at the slot and posts the night's comment.
+# "Run workflow" with a night number in rehearse_night does everything except publish.
+name: clock
+
+on:
+  workflow_dispatch:
+    inputs:
+      rehearse_night:
+        description: "Rehearsal: night number to stage and prepare WITHOUT publishing (leave blank for a normal run)"
+        required: false
+        default: ""
+  schedule:
+    - cron: "35 0 * * *"       # 06:05 IST (backup for cron-job.org)
+    - cron: "5,35 1-6 * * *"   # 06:35-12:05 IST catch-up if both were late
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fifth-figure-post
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.g.outputs.run }}
+      night: ${{ steps.g.outputs.night }}
+      asset: ${{ steps.g.outputs.asset }}
+      mode: ${{ steps.g.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet "cryptography>=42"
+      - id: g
+        name: Is a night due?
+        env:
+          FF_MEDIA_KEY: ${{ secrets.FF_MEDIA_KEY }}
+          IG_TOKEN_SENT_AT: ${{ vars.IG_TOKEN_SENT_AT }}
+          REHEARSE_NIGHT: ${{ inputs.rehearse_night }}
+        run: python poster.py gate
+      - name: Save ledger
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add posted.json
+          if git diff --cached --quiet; then echo "ledger unchanged"; exit 0; fi
+          git commit -m "Ledger: missed nights"
+          git pull --rebase origin main
+          git push origin HEAD:main
+      - name: Fail on alerts
+        if: always()
+        run: |
+          if [ -s .ci/alerts.txt ]; then echo "::error::$(head -1 .ci/alerts.txt)"; exit 1; fi
+          echo "no alerts"
+
+  post:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+      actions: write
+    environment:
+      name: github-pages
+    env:
+      NIGHT: ${{ needs.gate.outputs.night }}
+      ASSET: ${{ needs.gate.outputs.asset }}
+      MODE: ${{ needs.gate.outputs.mode }}
+      FF_MEDIA_KEY: ${{ secrets.FF_MEDIA_KEY }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet "cryptography>=42"
+      - name: Download the encrypted video
+        run: |
+          mkdir -p .ci
+          gh release download media --repo "$GITHUB_REPOSITORY" --pattern "$ASSET" --dir .ci --clobber
+      - id: stage
+        name: Decrypt and check it
+        run: |
+          python poster.py stage --night "$NIGHT" --mode "$MODE"
+          mkdir -p .ci/pages .ci/empty
+          tar --dereference --hard-dereference -C _site -cf .ci/pages/artifact.tar .
+          tar -C _site_empty -cf .ci/empty/artifact.tar .
+      - id: up
+        uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: .ci/pages/artifact.tar
+          retention-days: 1
+          if-no-files-found: error
+      - name: Put it online (random name)
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: site
+      - name: Delete the build copy
+        if: always() && steps.up.outcome == 'success'
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/${{ steps.up.outputs.artifact-id }}"
+      - id: prepare
+        name: Instagram fetches it (unpublished, AI label on)
+        env:
+          IG_TOKEN: ${{ secrets.IG_TOKEN }}
+        run: python poster.py prepare --night "$NIGHT" --mode "$MODE"
+      - name: Take it down
+        if: always() && steps.stage.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-empty
+          path: .ci/empty/artifact.tar
+          retention-days: 1
+      - if: always() && steps.stage.outcome == 'success'
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: site-empty
+      - name: Publish at the slot
+        if: steps.prepare.outcome == 'success'
+        env:
+          IG_TOKEN: ${{ secrets.IG_TOKEN }}
+        run: python poster.py publish --night "$NIGHT" --mode "$MODE"
+      - name: Save ledger
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add posted.json
+          if git diff --cached --quiet; then echo "ledger unchanged"; exit 0; fi
+          git commit -m "Ledger: Night $NIGHT"
+          git pull --rebase origin main
+          git push origin HEAD:main
+      - name: Fail on alerts
+        if: always()
+        run: |
+          if [ -s .ci/alerts.txt ]; then echo "::error::$(head -1 .ci/alerts.txt)"; exit 1; fi
+          echo "no alerts"
