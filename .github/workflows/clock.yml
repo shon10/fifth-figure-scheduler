@@ -119,7 +119,7 @@ jobs:
         continue-on-error: true
         uses: actions/deploy-pages@v4
         with:
-          artifact_name: does-not-exist
+          artifact_name: site
           timeout: 300000
       - if: steps.online.outcome == 'failure'
         run: sleep 20
@@ -150,7 +150,7 @@ jobs:
         continue-on-error: true
         uses: actions/deploy-pages@v4
         with:
-          artifact_name: does-not-exist
+          artifact_name: site-empty
           timeout: 300000
       - if: always() && steps.down.outcome == 'failure'
         run: sleep 20
@@ -160,7 +160,7 @@ jobs:
         continue-on-error: true
         uses: actions/deploy-pages@v4
         with:
-          artifact_name: does-not-exist
+          artifact_name: site-empty
           timeout: 300000
       - name: Publish at the slot
         if: steps.prepare.outcome == 'success'
