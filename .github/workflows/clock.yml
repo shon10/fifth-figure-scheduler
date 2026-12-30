@@ -113,7 +113,18 @@ jobs:
           path: .ci/pages/artifact.tar
           retention-days: 1
           if-no-files-found: error
-      - name: Put it online (random name)
+      # GitHub sometimes doesn't list a file saved a moment ago (31 Dec 2026), so each deploy gets a second try.
+      - id: online
+        name: Put it online (random name)
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: does-not-exist
+          timeout: 300000
+      - if: steps.online.outcome == 'failure'
+        run: sleep 20
+      - name: Put it online, second try
+        if: steps.online.outcome == 'failure'
         uses: actions/deploy-pages@v4
         with:
           artifact_name: site
@@ -125,22 +136,51 @@ jobs:
         env:
           IG_TOKEN: ${{ secrets.IG_TOKEN }}
         run: python poster.py prepare --night "$NIGHT" --mode "$MODE"
+      # Taking it down must never stop the night from being published: the first two tries may fail quietly.
       - name: Take it down
         if: always() && steps.stage.outcome == 'success'
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: site-empty
           path: .ci/empty/artifact.tar
           retention-days: 1
-      - if: always() && steps.stage.outcome == 'success'
+      - id: down
+        if: always() && steps.stage.outcome == 'success'
+        continue-on-error: true
         uses: actions/deploy-pages@v4
         with:
-          artifact_name: site-empty
+          artifact_name: does-not-exist
+          timeout: 300000
+      - if: always() && steps.down.outcome == 'failure'
+        run: sleep 20
+      - id: down2
+        name: Take it down, second try
+        if: always() && steps.down.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: does-not-exist
+          timeout: 300000
       - name: Publish at the slot
         if: steps.prepare.outcome == 'success'
         env:
           IG_TOKEN: ${{ secrets.IG_TOKEN }}
         run: python poster.py publish --night "$NIGHT" --mode "$MODE"
+      # Last try, after publishing. If this fails too, the run fails and GitHub emails: the video is still online.
+      - name: Take it down, last try (fresh copy)
+        if: always() && steps.down2.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-empty-last
+          path: .ci/empty/artifact.tar
+          retention-days: 1
+      - if: always() && steps.down2.outcome == 'failure'
+        run: sleep 20
+      - if: always() && steps.down2.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: site-empty-last
       - name: Save ledger
         if: always()
         run: |
